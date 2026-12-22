@@ -1,0 +1,93 @@
+# Evolution API v2.3.8 (+ button/list patch) with Postgres and Redis.
+# Self-contained: paste into Portainer / Dokploy / Coolify / `docker compose up -d`.
+# EDIT the CHANGE_ME values and SERVER_URL below (search for "EDIT").
+services:
+  # One-shot job: builds the patched main.js into a shared volume, then exits.
+  patcher:
+    image: evoapicloud/evolution-api:v2.3.8
+    restart: "no"
+    entrypoint: ["node", "-e"]
+    command:
+      - |
+        const fs=require('fs');
+        let s=fs.readFileSync('/evolution/dist/main.js','utf8');
+        const edits=[["if((0,R.isJidGroup)(e)&&(l.useCachedGroupMetadata=!0),a&&(l.ephemeralExpiration=a),r&&(l.messageId=r),t.viewOnceMessage){let u=(0,R.generateWAMessageFromContent)(e,t,{timestamp:new Date,userJid:this.instance.wuid,messageId:r,quoted:n}),m=await this.client.relayMessage(e,t,{messageId:r});u.key={id:m,remoteJid:e,participant:(0,R.isPnUser)(e)?e:void 0,fromMe:!0};for(let[d,h]of Object.entries(u))(!h||((0,X.isArray)(h)&&h.length)===0)&&delete u[d];return u}","(0,R.isJidGroup)(e)&&(l.useCachedGroupMetadata=!0),a&&(l.ephemeralExpiration=a),r&&(l.messageId=r);let w=t.viewOnceMessage?.message?.interactiveMessage;if(w&&(t={interactiveMessage:w}),t.viewOnceMessage||w){let u=(0,R.generateWAMessageFromContent)(e,t,{timestamp:new Date,userJid:this.instance.wuid,messageId:r,quoted:n}),m=await this.client.relayMessage(e,t,{messageId:r,...w&&{additionalNodes:[{tag:\"biz\",attrs:{},content:[{tag:\"interactive\",attrs:{type:\"native_flow\",v:\"1\"},content:[{tag:\"native_flow\",attrs:{v:\"9\",name:\"mixed\"}}]}]}]}});u.key={id:m,remoteJid:e,participant:(0,R.isPnUser)(e)?e:void 0,fromMe:!0};for(let[d,h]of Object.entries(u))(!h||((0,X.isArray)(h)&&h.length)===0)&&delete u[d];return u}"],["async listMessage(e){return await this.sendMessageWithTyping(e.number,{listMessage:{title:e.title,description:e.description,buttonText:e?.buttonText,footerText:e?.footerText,sections:e.sections,listType:2}},","async listMessage(e){return await this.sendMessageWithTyping(e.number,{viewOnceMessage:{message:{interactiveMessage:{body:{text:\"*\"+e.title+\"*\\n\\n\"+e.description+\"\\n\"},footer:{text:e?.footerText},nativeFlowMessage:{buttons:[{name:\"single_select\",buttonParamsJson:JSON.stringify({title:e?.buttonText||\"Choose\",sections:e.sections.map(i=>({title:i.title,rows:i.rows.map(n=>({title:n.title,description:n.description||\"\",id:n.rowId}))}))})}],messageParamsJson:JSON.stringify({from:\"api\",templateId:(0,oo.v4)()})}}}}},"]];
+        for(const [a,b] of edits){if(s.split(a).length!==2){console.error('PATCH FAILED: need Evolution v2.3.8');process.exit(1)}s=s.replace(a,()=>b)}
+        fs.writeFileSync('/patched/main.js',s);console.log('patched ok');
+    volumes:
+      - evo_patch:/patched
+
+  evolution-api:
+    image: evoapicloud/evolution-api:v2.3.8
+    restart: unless-stopped
+    depends_on:
+      patcher:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    entrypoint:
+      - /bin/bash
+      - -c
+      - cp /patched/main.js /evolution/dist/main.js && . ./Docker/scripts/deploy_database.sh && npm run start:prod
+    environment:
+      SERVER_PORT: "8080"
+      SERVER_URL: "https://evo.yourdomain.com"          # EDIT: public URL of this API
+      AUTHENTICATION_API_KEY: "CHANGE_ME_API_KEY"        # EDIT: long random secret (openssl rand -hex 24)
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: "postgresql"
+      DATABASE_CONNECTION_URI: "postgresql://evolution:CHANGE_ME_DB_PASSWORD@postgres:5432/evolution?schema=evolution_api"   # EDIT password (same as postgres below)
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "true"
+      DATABASE_SAVE_DATA_CONTACTS: "true"
+      DATABASE_SAVE_DATA_CHATS: "true"
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: "redis://redis:6379/6"
+      CACHE_REDIS_PREFIX_KEY: "evolution"
+      CACHE_REDIS_SAVE_INSTANCES: "false"
+      CACHE_LOCAL_ENABLED: "false"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      TZ: "Asia/Kolkata"
+    volumes:
+      - evolution_instances:/evolution/instances
+      - evo_patch:/patched:ro
+    ports:
+      # Local only; put Caddy/Nginx (HTTPS) in front. For direct access use "8080:8080".
+      - "127.0.0.1:8080:8080"
+    networks: [evo]
+
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "evolution"
+      POSTGRES_PASSWORD: "CHANGE_ME_DB_PASSWORD"         # EDIT: same as in DATABASE_CONNECTION_URI
+      POSTGRES_DB: "evolution"
+    command: ["postgres", "-c", "max_connections=200"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evolution -d evolution"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [evo]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks: [evo]
+
+volumes:
+  evolution_instances:
+  postgres_data:
+  redis_data:
+  evo_patch:
+
+networks:
+  evo:

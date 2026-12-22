@@ -1,0 +1,83 @@
+services:
+  patcher:
+    image: evoapicloud/evolution-api:v2.3.8
+    restart: "no"
+    entrypoint: ["node", "-e"]
+    command:
+      - |
+        const f=require('fs');let s=f.readFileSync('/evolution/dist/main.js','utf8');for(const[a,b]of [["l={quoted:n};if((0,R.isJidGroup)(e)","l={quoted:n};(0,R.isJidGroup)(e)"],["r&&(l.messageId=r),t.viewOnceMessage){let u=","r&&(l.messageId=r);let w=t.viewOnceMessage?.message?.interactiveMessage;if(w&&(t={interactiveMessage:w}),t.viewOnceMessage||w){let u="],["relayMessage(e,t,{messageId:r});u.key","relayMessage(e,t,{messageId:r,...w&&{additionalNodes:[{tag:\"biz\",attrs:{},content:[{tag:\"interactive\",attrs:{type:\"native_flow\",v:\"1\"},content:[{tag:\"native_flow\",attrs:{v:\"9\",name:\"mixed\"}}]}]}]}});u.key"],["{listMessage:{title:e.title,description:e.description,buttonText:e?.buttonText,footerText:e?.footerText,sections:e.sections,listType:2}}","{viewOnceMessage:{message:{interactiveMessage:{body:{text:\"*\"+e.title+\"*\\n\\n\"+e.description+\"\\n\"},footer:{text:e?.footerText},nativeFlowMessage:{buttons:[{name:\"single_select\",buttonParamsJson:JSON.stringify({title:e?.buttonText||\"Choose\",sections:e.sections.map(i=>({title:i.title,rows:i.rows.map(n=>({title:n.title,description:n.description||\"\",id:n.rowId}))}))})}],messageParamsJson:JSON.stringify({from:\"api\",templateId:(0,oo.v4)()})}}}}}"]]){if(s.split(a).length!=2)throw 'need v2.3.8';s=s.replace(a,()=>b)}f.writeFileSync('/patched/main.js',s)
+    volumes:
+      - evo_patch:/patched
+
+  evolution-api:
+    image: evoapicloud/evolution-api:v2.3.8
+    restart: unless-stopped
+    depends_on:
+      patcher:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    entrypoint:
+      - /bin/bash
+      - -c
+      - cp /patched/main.js /evolution/dist/main.js && . ./Docker/scripts/deploy_database.sh && npm run start:prod
+    environment:
+      SERVER_PORT: "8080"
+      AUTHENTICATION_API_KEY: "93273b0bdae94cc3b8a81860390a3fb387ce9e6405c559b6"
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: "postgresql"
+      DATABASE_CONNECTION_URI: "postgresql://evolution:267299ba1397996213dfdd44716e76ed@postgres:5432/evolution?schema=evolution_api"
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "true"
+      DATABASE_SAVE_DATA_CONTACTS: "true"
+      DATABASE_SAVE_DATA_CHATS: "true"
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: "redis://redis:6379/6"
+      CACHE_REDIS_PREFIX_KEY: "evolution"
+      CACHE_REDIS_SAVE_INSTANCES: "false"
+      CACHE_LOCAL_ENABLED: "false"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      TZ: "Asia/Kolkata"
+    volumes:
+      - evolution_instances:/evolution/instances
+      - evo_patch:/patched:ro
+    ports:
+      - "8080:8080"
+    networks: [evo]
+
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "evolution"
+      POSTGRES_PASSWORD: "267299ba1397996213dfdd44716e76ed"
+      POSTGRES_DB: "evolution"
+    command: ["postgres", "-c", "max_connections=200"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evolution -d evolution"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [evo]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks: [evo]
+
+volumes:
+  evolution_instances:
+  postgres_data:
+  redis_data:
+  evo_patch:
+
+networks:
+  evo:
